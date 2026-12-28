@@ -1,0 +1,926 @@
+name: Build Pro Browser TV APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Generate Pro Browser Project
+        run: |
+          python3 - <<'PYEOF'
+          import os, struct, zlib, math
+
+          def wf(path, text):
+              d = os.path.dirname(path)
+              if d:
+                  os.makedirs(d, exist_ok=True)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text.strip() + "\n")
+
+          def write_png(path, w, h, fn):
+              d = os.path.dirname(path)
+              if d:
+                  os.makedirs(d, exist_ok=True)
+              raw = bytearray()
+              for y in range(h):
+                  raw.append(0)
+                  for x in range(w):
+                      r, g, b, a = fn(x, y, w, h)
+                      raw.extend((max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))), max(0, min(255, int(a)))))
+              def ck(t, b):
+                  c = t + b
+                  return struct.pack(">I", len(b)) + c + struct.pack(">I", zlib.crc32(c) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+              data = b"\x89PNG\r\n\x1a\n" + ck(b"IHDR", ihdr) + ck(b"IDAT", zlib.compress(bytes(raw), 6)) + ck(b"IEND", b"")
+              with open(path, "wb") as f:
+                  f.write(data)
+
+          def icon_px(x, y, w, h):
+              nx = (x - w / 2.0) / (w / 2.0)
+              ny = (y - h / 2.0) / (h / 2.0)
+              d = math.hypot(nx, ny)
+              if d > 0.98:
+                  return (0, 0, 0, 0)
+              if d > 0.86:
+                  return (229, 9, 20, 255)
+              if -0.32 <= nx <= 0.45:
+                  t = (0.45 - nx) / 0.77 * 0.48
+                  if abs(ny) <= t:
+                      if -0.18 <= nx <= 0.25 and abs(ny) <= (0.25 - nx) / 0.43 * 0.26:
+                          return (255, 255, 255, 255)
+                      return (229, 9, 20, 255)
+              return (14, 17, 28, 255)
+
+          def banner_px(x, y, w, h):
+              r = int(30 - (y / float(h)) * 18)
+              g = int(10 + (y / float(h)) * 6)
+              b = int(26 + (y / float(h)) * 12)
+              if x < 6 or x >= w - 6 or y < 6 or y >= h - 6:
+                  return (229, 9, 20, 255)
+              cx, cy = 82, h // 2
+              dist = math.hypot(x - cx, y - cy)
+              if dist <= 40:
+                  if 68 <= x <= 102:
+                      t = (102 - x) / 34.0 * 21.0
+                      if abs(y - cy) <= t:
+                          return (255, 255, 255, 255)
+                  return (229, 9, 20, 255)
+              if 145 <= x <= 290 and 68 <= y <= 78:
+                  return (255, 255, 255, 255)
+              if 145 <= x <= 255 and 92 <= y <= 100:
+                  return (255, 209, 102, 255)
+              if 145 <= x <= 215 and 112 <= y <= 118:
+                  return (148, 163, 184, 255)
+              return (r, g, b, 255)
+
+          for fld, sz in [("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)]:
+              write_png(f"app/src/main/res/{fld}/ic_launcher.png", sz, sz, icon_px)
+              write_png(f"app/src/main/res/{fld}/ic_launcher_round.png", sz, sz, icon_px)
+          write_png("app/src/main/res/drawable/tv_banner.png", 320, 180, banner_px)
+
+          wf("settings.gradle", """
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ProBrowserTV"
+          include(":app")
+          """)
+
+          wf("build.gradle", """
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          """)
+
+          wf("gradle.properties", """
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          """)
+
+          wf("app/build.gradle", """
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.probrowser.tv'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.probrowser.tv"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0.0"
+              }
+              buildTypes {
+                  debug { minifyEnabled false }
+                  release { minifyEnabled false }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.media3:media3-exoplayer:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
+              implementation 'androidx.media3:media3-ui:1.4.1'
+              implementation 'androidx.media3:media3-datasource:1.4.1'
+          }
+          """)
+
+          wf("app/src/main/res/values/styles.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.ProBrowser" parent="Theme.AppCompat.NoActionBar">
+                  <item name="colorPrimary">#E50914</item>
+                  <item name="colorPrimaryDark">#0B0D14</item>
+                  <item name="colorAccent">#E50914</item>
+                  <item name="android:windowBackground">#0B0D14</item>
+                  <item name="android:windowFullscreen">true</item>
+              </style>
+              <style name="Theme.ProBrowser.Fullscreen" parent="Theme.ProBrowser">
+                  <item name="android:windowBackground">#000000</item>
+                  <item name="android:windowFullscreen">true</item>
+              </style>
+          </resources>
+          """)
+
+          wf("app/src/main/AndroidManifest.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <application
+                  android:allowBackup="true"
+                  android:banner="@drawable/tv_banner"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="Pro Browser"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.ProBrowser"
+                  android:usesCleartextTraffic="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustPan">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity
+                      android:name=".VideoPlayerActivity"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+                      android:exported="false"
+                      android:screenOrientation="sensorLandscape"
+                      android:theme="@style/Theme.ProBrowser.Fullscreen" />
+              </application>
+          </manifest>
+          """)
+
+          wf("app/src/main/java/com/probrowser/tv/SiteItem.java", """
+          package com.probrowser.tv;
+          public class SiteItem {
+              public String name, url, tag, badge;
+              public int badgeColor;
+              public boolean isCustom;
+              public SiteItem(String name, String url, String tag, String badge, int badgeColor, boolean isCustom) {
+                  this.name = name; this.url = url; this.tag = tag;
+                  this.badge = badge; this.badgeColor = badgeColor; this.isCustom = isCustom;
+              }
+          }
+          """)
+
+          wf("app/src/main/java/com/probrowser/tv/PrefsManager.java", """
+          package com.probrowser.tv;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class PrefsManager {
+              private final SharedPreferences p;
+              public PrefsManager(Context c) { p = c.getSharedPreferences("pro_browser_prefs", Context.MODE_PRIVATE); }
+              public int getTheme() { return p.getInt("theme", 0); }
+              public void setTheme(int i) { p.edit().putInt("theme", i).apply(); }
+              public int getUaMode() { return p.getInt("ua", 0); }
+              public void setUaMode(int m) { p.edit().putInt("ua", m).apply(); }
+              public boolean isPopupGuard() { return p.getBoolean("popup", true); }
+              public void setPopupGuard(boolean b) { p.edit().putBoolean("popup", b).apply(); }
+              public List<SiteItem> getAllSites() {
+                  List<SiteItem> list = new ArrayList<>();
+                  list.add(new SiteItem("YouTube", "https://www.youtube.com", "Videos & Movies", "YT", Color.parseColor("#E50914"), false));
+                  list.add(new SiteItem("Crunchyroll", "https://www.crunchyroll.com", "Anime Official", "CR", Color.parseColor("#FF6B00"), false));
+                  list.add(new SiteItem("Netflix", "https://www.netflix.com", "Movies & Series", "NF", Color.parseColor("#B20710"), false));
+                  list.add(new SiteItem("JioHotstar", "https://www.hotstar.com", "Cinema & Sports", "JH", Color.parseColor("#1D4ED8"), false));
+                  list.add(new SiteItem("Prime Video", "https://www.primevideo.com", "Movies & Anime", "PV", Color.parseColor("#0EA5E9"), false));
+                  list.add(new SiteItem("Google", "https://www.google.com", "Search Web", "G", Color.parseColor("#10B981"), false));
+                  list.add(new SiteItem("MyAnimeList", "https://myanimelist.net", "Anime Hub", "MAL", Color.parseColor("#2E51A2"), false));
+                  list.add(new SiteItem("IMDb", "https://www.imdb.com", "Ratings & Info", "IM", Color.parseColor("#D97706"), false));
+                  try {
+                      JSONArray arr = new JSONArray(p.getString("custom", "[]"));
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject o = arr.getJSONObject(i);
+                          String n = o.optString("n", "Site");
+                          String u = o.optString("u", "https://www.google.com");
+                          String b = n.length() >= 2 ? n.substring(0, 2).toUpperCase() : n.toUpperCase();
+                          list.add(new SiteItem(n, u, "My Bookmark", b, Color.parseColor("#9D4EDD"), true));
+                      }
+                  } catch (Exception ignored) {}
+                  return list;
+              }
+              public void addSite(String n, String u) {
+                  try {
+                      JSONArray arr = new JSONArray(p.getString("custom", "[]"));
+                      JSONObject o = new JSONObject(); o.put("n", n); o.put("u", u);
+                      arr.put(o); p.edit().putString("custom", arr.toString()).apply();
+                  } catch (Exception ignored) {}
+              }
+              public void removeSite(String u) {
+                  try {
+                      JSONArray arr = new JSONArray(p.getString("custom", "[]"));
+                      JSONArray out = new JSONArray();
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject o = arr.getJSONObject(i);
+                          if (!u.equals(o.optString("u"))) out.put(o);
+                      }
+                      p.edit().putString("custom", out.toString()).apply();
+                  } catch (Exception ignored) {}
+              }
+          }
+          """)
+
+          wf("app/src/main/java/com/probrowser/tv/CursorOverlayView.java", """
+          package com.probrowser.tv;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.SystemClock;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.webkit.WebView;
+          public class CursorOverlayView extends View {
+              public interface EdgeListener { void onTopEdge(); }
+              private float cx = -1f, cy = -1f, rRad = 0f;
+              private int dx = 0, dy = 0, rAlpha = 0, accent = Color.parseColor("#E50914");
+              private long startMs = 0L;
+              private boolean cursorEnabled = true, running = false;
+              private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint ripple = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path path = new Path();
+              private final Handler h = new Handler(Looper.getMainLooper());
+              private WebView wv;
+              private EdgeListener edge;
+              private final Runnable loop = new Runnable() {
+                  @Override public void run() {
+                      boolean more = false;
+                      if (dx != 0 || dy != 0) {
+                          float spd = Math.min(24f, 8f + ((SystemClock.uptimeMillis() - startMs) / 45f));
+                          move(dx * spd, dy * spd);
+                          more = true;
+                      }
+                      if (rAlpha > 0) { rRad += 4.5f; rAlpha = Math.max(0, rAlpha - 22); more = true; }
+                      invalidate();
+                      if (more) h.postDelayed(this, 16); else running = false;
+                  }
+              };
+              public CursorOverlayView(Context c) {
+                  super(c);
+                  setClickable(false); setFocusable(false);
+                  fill.setColor(Color.WHITE); fill.setStyle(Paint.Style.FILL);
+                  stroke.setStyle(Paint.Style.STROKE); stroke.setStrokeWidth(3.5f); stroke.setStrokeJoin(Paint.Join.ROUND);
+                  glow.setStyle(Paint.Style.FILL);
+                  ripple.setStyle(Paint.Style.STROKE); ripple.setStrokeWidth(4f);
+                  setAccent(accent);
+              }
+              public void setTarget(WebView w) { wv = w; }
+              public void setEdgeListener(EdgeListener l) { edge = l; }
+              public void setAccent(int col) {
+                  accent = col; stroke.setColor(col); glow.setColor(col); glow.setAlpha(75); ripple.setColor(col); invalidate();
+              }
+              public void setCursorEnabled(boolean e) { cursorEnabled = e; if (!e) stopAll(); invalidate(); }
+              public boolean isCursorEnabled() { return cursorEnabled; }
+              @Override protected void onSizeChanged(int w, int ht, int ow, int oh) {
+                  super.onSizeChanged(w, ht, ow, oh);
+                  if (cx < 0 || cy < 0) { cx = w / 2f; cy = ht / 2f; }
+                  else { cx = Math.max(2f, Math.min(w - 6f, cx)); cy = Math.max(2f, Math.min(ht - 6f, cy)); }
+              }
+              public void startMove(int x, int y) {
+                  if (!cursorEnabled) return;
+                  if (dx != x || dy != y) { dx = x; dy = y; startMs = SystemClock.uptimeMillis(); move(x * 12f, y * 12f); invalidate(); }
+                  if (!running) { running = true; h.postDelayed(loop, 16); }
+              }
+              public void stopMove(int x, int y) { if (x != 0 && dx == x) dx = 0; if (y != 0 && dy == y) dy = 0; }
+              public void stopAll() { dx = 0; dy = 0; }
+              private void move(float mx, float my) {
+                  int w = getWidth(), ht = getHeight();
+                  if (w <= 0 || ht <= 0) return;
+                  float nx = cx + mx, ny = cy + my;
+                  if (ny < 0 && my < 0) {
+                      if (wv != null && wv.getScrollY() > 0) wv.scrollBy(0, -36);
+                      else if (edge != null) { stopAll(); edge.onTopEdge(); }
+                  }
+                  cx = Math.max(2f, Math.min(w - 6f, nx));
+                  cy = Math.max(2f, Math.min(ht - 6f, ny));
+                  if (wv != null) {
+                      if (cy < 64 && my < 0) wv.scrollBy(0, -28);
+                      else if (cy > ht - 64 && my > 0) wv.scrollBy(0, 28);
+                      if (cx < 64 && mx < 0) wv.scrollBy(-22, 0);
+                      else if (cx > w - 64 && mx > 0) wv.scrollBy(22, 0);
+                  }
+              }
+              public void click() {
+                  if (!cursorEnabled || wv == null) return;
+                  rRad = 6f; rAlpha = 230;
+                  if (!running) { running = true; h.postDelayed(loop, 16); }
+                  int[] ol = new int[2], wl = new int[2];
+                  getLocationOnScreen(ol); wv.getLocationOnScreen(wl);
+                  final float tx = cx + ol[0] - wl[0], ty = cy + ol[1] - wl[1];
+                  final long dt = SystemClock.uptimeMillis();
+                  MotionEvent d = MotionEvent.obtain(dt, dt, MotionEvent.ACTION_DOWN, tx, ty, 0);
+                  wv.dispatchTouchEvent(d); d.recycle();
+                  h.postDelayed(() -> {
+                      MotionEvent u = MotionEvent.obtain(dt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, tx, ty, 0);
+                      wv.dispatchTouchEvent(u); u.recycle();
+                  }, 45);
+              }
+              @Override protected void onDraw(Canvas c) {
+                  super.onDraw(c);
+                  if (!cursorEnabled || cx < 0 || cy < 0) return;
+                  if (rAlpha > 0) { ripple.setAlpha(rAlpha); c.drawCircle(cx, cy, rRad, ripple); }
+                  c.drawCircle(cx + 6f, cy + 8f, 16f, glow);
+                  path.reset();
+                  path.moveTo(cx, cy); path.lineTo(cx, cy + 34f); path.lineTo(cx + 9f, cy + 26f);
+                  path.lineTo(cx + 16f, cy + 38f); path.lineTo(cx + 22f, cy + 35f);
+                  path.lineTo(cx + 15f, cy + 23f); path.lineTo(cx + 26f, cy + 22f); path.close();
+                  c.drawPath(path, fill); c.drawPath(path, stroke);
+              }
+          }
+          """)
+
+          wf("app/src/main/java/com/probrowser/tv/VideoPlayerActivity.java", """
+          package com.probrowser.tv;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import androidx.annotation.NonNull;
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.PlaybackParameters;
+          import androidx.media3.common.Player;
+          import androidx.media3.datasource.DefaultDataSource;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.ui.AspectRatioFrameLayout;
+          import androidx.media3.ui.PlayerView;
+          import java.util.HashMap;
+          import java.util.Map;
+          public class VideoPlayerActivity extends AppCompatActivity {
+              public static final String EXTRA_URL = "u", EXTRA_TITLE = "t", EXTRA_REF = "r", EXTRA_UA = "ua", EXTRA_CK = "ck";
+              private PlayerView pv;
+              private ExoPlayer player;
+              private LinearLayout topBar;
+              private TextView hud;
+              private Button btnAspect, btnSpeed, btnBack;
+              private final Handler h = new Handler(Looper.getMainLooper());
+              private final Runnable hideHud = () -> hud.setVisibility(View.GONE);
+              private final Runnable hideBar = () -> topBar.setVisibility(View.GONE);
+              private int rIdx = 0, sIdx = 1;
+              private final int[] rModes = {AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_ZOOM, AspectRatioFrameLayout.RESIZE_MODE_FILL};
+              private final String[] rNames = {"Fit", "Zoom", "Fill"};
+              private final float[] speeds = {0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+              private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+              private StateListDrawable btnBg() {
+                  StateListDrawable s = new StateListDrawable();
+                  GradientDrawable f = new GradientDrawable(); f.setCornerRadius(dp(10)); f.setColor(Color.parseColor("#E50914")); f.setStroke(dp(2), Color.WHITE);
+                  GradientDrawable n = new GradientDrawable(); n.setCornerRadius(dp(10)); n.setColor(Color.parseColor("#1E253B")); n.setStroke(dp(1), Color.parseColor("#344061"));
+                  s.addState(new int[]{android.R.attr.state_focused}, f); s.addState(new int[]{}, n); return s;
+              }
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  FrameLayout root = new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
+                  pv = new PlayerView(this); pv.setUseController(true); pv.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
+                  root.addView(pv, new FrameLayout.LayoutParams(-1, -1));
+                  topBar = new LinearLayout(this); topBar.setOrientation(LinearLayout.HORIZONTAL); topBar.setGravity(Gravity.CENTER_VERTICAL);
+                  topBar.setBackgroundColor(Color.parseColor("#BB0B0D14")); topBar.setPadding(dp(18), dp(10), dp(18), dp(10));
+                  btnBack = makeBtn("◀ Back"); topBar.addView(btnBack);
+                  TextView tvTitle = new TextView(this); tvTitle.setTextColor(Color.WHITE); tvTitle.setTextSize(16); tvTitle.setTypeface(null, Typeface.BOLD);
+                  tvTitle.setSingleLine(true); LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+                  tlp.setMargins(dp(14), 0, dp(14), 0); topBar.addView(tvTitle, tlp);
+                  btnAspect = makeBtn("Fit"); topBar.addView(btnAspect);
+                  View gap = new View(this); topBar.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+                  btnSpeed = makeBtn("1.0x"); topBar.addView(btnSpeed);
+                  root.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+                  hud = new TextView(this); hud.setTextColor(Color.WHITE); hud.setTextSize(22); hud.setTypeface(null, Typeface.BOLD);
+                  GradientDrawable hb = new GradientDrawable(); hb.setCornerRadius(dp(16)); hb.setColor(Color.parseColor("#EE141929")); hb.setStroke(dp(2), Color.parseColor("#E50914"));
+                  hud.setBackground(hb); hud.setPadding(dp(24), dp(12), dp(24), dp(12)); hud.setVisibility(View.GONE);
+                  root.addView(hud, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+                  setContentView(root);
+                  String url = getIntent().getStringExtra(EXTRA_URL);
+                  String title = getIntent().getStringExtra(EXTRA_TITLE);
+                  tvTitle.setText(title != null && !title.isEmpty() ? title : "Pro Video Player");
+                  if (url == null || url.trim().isEmpty()) { Toast.makeText(this, "No video URL", Toast.LENGTH_SHORT).show(); finish(); return; }
+                  btnBack.setOnClickListener(v -> finish());
+                  btnAspect.setOnClickListener(v -> { rIdx = (rIdx + 1) % rModes.length; pv.setResizeMode(rModes[rIdx]); btnAspect.setText(rNames[rIdx]); showHud("Screen: " + rNames[rIdx]); });
+                  btnSpeed.setOnClickListener(v -> { sIdx = (sIdx + 1) % speeds.length; float sp = speeds[sIdx]; if (player != null) player.setPlaybackParameters(new PlaybackParameters(sp)); btnSpeed.setText(sp + "x"); showHud("Speed: " + sp + "x"); });
+                  DefaultHttpDataSource.Factory hf = new DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(15000);
+                  String ua = getIntent().getStringExtra(EXTRA_UA); if (ua != null && !ua.isEmpty()) hf.setUserAgent(ua);
+                  Map<String, String> hdr = new HashMap<>();
+                  String ref = getIntent().getStringExtra(EXTRA_REF); if (ref != null && !ref.isEmpty()) hdr.put("Referer", ref);
+                  String ck = getIntent().getStringExtra(EXTRA_CK); if (ck != null && !ck.isEmpty()) hdr.put("Cookie", ck);
+                  if (!hdr.isEmpty()) hf.setDefaultRequestProperties(hdr);
+                  player = new ExoPlayer.Builder(this).setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(this, hf))).build();
+                  pv.setPlayer(player);
+                  pv.setControllerVisibilityListener(new PlayerView.ControllerVisibilityListener() { @Override public void onVisibilityChanged(int vis) { topBar.setVisibility(vis); } });
+                  player.setMediaItem(MediaItem.fromUri(Uri.parse(url))); player.prepare(); player.setPlayWhenReady(true);
+                  player.addListener(new Player.Listener() { @Override public void onPlayerError(@NonNull PlaybackException e) { showHud("Error: " + e.getErrorCodeName()); Toast.makeText(VideoPlayerActivity.this, "Direct stream error", Toast.LENGTH_LONG).show(); } });
+                  h.postDelayed(hideBar, 4000);
+              }
+              private Button makeBtn(String txt) {
+                  Button b = new Button(this); b.setText(txt); b.setAllCaps(false); b.setTextColor(Color.WHITE); b.setTextSize(13);
+                  b.setFocusable(true); b.setBackground(btnBg()); b.setPadding(dp(12), dp(6), dp(12), dp(6)); return b;
+              }
+              private void showHud(String m) { hud.setText(m); hud.setVisibility(View.VISIBLE); h.removeCallbacks(hideHud); h.postDelayed(hideHud, 1400); }
+              @Override public boolean dispatchKeyEvent(KeyEvent e) {
+                  if (e.getAction() == KeyEvent.ACTION_DOWN && player != null) {
+                      View f = getCurrentFocus();
+                      boolean inBar = f == btnBack || f == btnAspect || f == btnSpeed;
+                      int k = e.getKeyCode();
+                      if (!inBar) {
+                          if (k == KeyEvent.KEYCODE_DPAD_RIGHT || k == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { player.seekTo(player.getCurrentPosition() + 10000); showHud("+10s"); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_MEDIA_REWIND) { player.seekTo(Math.max(0, player.getCurrentPosition() - 10000)); showHud("-10s"); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                              if (player.isPlaying()) { player.pause(); showHud("Paused"); topBar.setVisibility(View.VISIBLE); pv.showController(); }
+                              else { player.play(); showHud("Playing"); h.removeCallbacks(hideBar); h.postDelayed(hideBar, 3500); }
+                              return true;
+                          }
+                          if (k == KeyEvent.KEYCODE_DPAD_UP) { topBar.setVisibility(View.VISIBLE); btnAspect.requestFocus(); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_DOWN) { pv.showController(); topBar.setVisibility(View.VISIBLE); return true; }
+                      } else if (k == KeyEvent.KEYCODE_DPAD_DOWN) { pv.requestFocus(); h.removeCallbacks(hideBar); h.postDelayed(hideBar, 3000); return true; }
+                  }
+                  return super.dispatchKeyEvent(e);
+              }
+              @Override protected void onPause() { super.onPause(); if (player != null) player.pause(); }
+              @Override protected void onDestroy() { super.onDestroy(); h.removeCallbacksAndMessages(null); if (player != null) { player.release(); player = null; } }
+          }
+          """)
+
+          wf("app/src/main/java/com/probrowser/tv/MainActivity.java", """
+          package com.probrowser.tv;
+          import android.annotation.SuppressLint;
+          import android.content.Intent;
+          import android.content.res.ColorStateList;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Message;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.inputmethod.EditorInfo;
+          import android.webkit.CookieManager;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.GridLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import androidx.appcompat.app.AlertDialog;
+          import androidx.appcompat.app.AppCompatActivity;
+          import java.net.URLEncoder;
+          import java.util.Arrays;
+          import java.util.List;
+          import java.util.Locale;
+          public class MainActivity extends AppCompatActivity {
+              private static final String UA_DESK = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+              private static final String UA_TV = "Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+              private static final String UA_MOB = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+              private static final List<String> ADS = Arrays.asList("doubleclick.net", "googlesyndication.com", "popads.net", "popcash.net", "propellerads.com", "adsterra.com", "exoclick.com", "taboola.com", "outbrain.com");
+              private PrefsManager prefs;
+              private FrameLayout root, menuOverlay, fullBox;
+              private LinearLayout homeBox, browserBox, topBar, menuPanel;
+              private GridLayout siteGrid;
+              private EditText etHome, etUrl;
+              private Button btnTheme, btnHomeGo, btnPlayDet, btnCursor, btnUa, btnPop, btnBm;
+              private ProgressBar pBar;
+              private WebView wv;
+              private CursorOverlayView cursor;
+              private View customView;
+              private WebChromeClient.CustomViewCallback customCb;
+              private String detectedUrl;
+              private long lastBack = 0L;
+              private boolean barHidden = false;
+              private int accent = Color.parseColor("#E50914");
+              private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+              private StateListDrawable selBtn(boolean pill) {
+                  StateListDrawable s = new StateListDrawable();
+                  GradientDrawable f = new GradientDrawable(); f.setCornerRadius(dp(pill ? 20 : 10)); f.setColor(accent); f.setStroke(dp(2), Color.WHITE);
+                  GradientDrawable n = new GradientDrawable(); n.setCornerRadius(dp(pill ? 20 : 10)); n.setColor(pill ? accent : Color.parseColor("#1E253B")); if (!pill) n.setStroke(dp(1), Color.parseColor("#344061"));
+                  s.addState(new int[]{android.R.attr.state_focused}, f); s.addState(new int[]{}, n); return s;
+              }
+              private StateListDrawable selInput() {
+                  StateListDrawable s = new StateListDrawable();
+                  GradientDrawable f = new GradientDrawable(); f.setCornerRadius(dp(12)); f.setColor(Color.parseColor("#222940")); f.setStroke(dp(2), accent);
+                  GradientDrawable n = new GradientDrawable(); n.setCornerRadius(dp(12)); n.setColor(Color.parseColor("#161B2B")); n.setStroke(dp(1), Color.parseColor("#2E3854"));
+                  s.addState(new int[]{android.R.attr.state_focused}, f); s.addState(new int[]{}, n); return s;
+              }
+              private StateListDrawable selCard() {
+                  StateListDrawable s = new StateListDrawable();
+                  GradientDrawable f = new GradientDrawable(); f.setCornerRadius(dp(16)); f.setColor(Color.parseColor("#272F4A")); f.setStroke(dp(3), accent);
+                  GradientDrawable n = new GradientDrawable(); n.setCornerRadius(dp(16)); n.setColor(Color.parseColor("#181D2E")); n.setStroke(dp(1), Color.parseColor("#2A334F"));
+                  s.addState(new int[]{android.R.attr.state_focused}, f); s.addState(new int[]{}, n); return s;
+              }
+              private Button mkBtn(String t, boolean pill) {
+                  Button b = new Button(this); b.setText(t); b.setAllCaps(false); b.setTextColor(Color.WHITE); b.setTextSize(13);
+                  b.setFocusable(true); b.setBackground(selBtn(pill)); b.setPadding(dp(12), dp(6), dp(12), dp(6)); return b;
+              }
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  prefs = new PrefsManager(this);
+                  root = new FrameLayout(this);
+                  buildHome();
+                  buildBrowser();
+                  buildMenu();
+                  fullBox = new FrameLayout(this); fullBox.setBackgroundColor(Color.BLACK); fullBox.setVisibility(View.GONE);
+                  root.addView(fullBox, new FrameLayout.LayoutParams(-1, -1));
+                  setContentView(root);
+                  applyTheme(prefs.getTheme());
+              }
+              private void buildHome() {
+                  homeBox = new LinearLayout(this); homeBox.setOrientation(LinearLayout.VERTICAL); homeBox.setPadding(dp(28), dp(20), dp(28), dp(12));
+                  LinearLayout hdr = new LinearLayout(this); hdr.setGravity(Gravity.CENTER_VERTICAL);
+                  LinearLayout ttl = new LinearLayout(this); ttl.setOrientation(LinearLayout.VERTICAL);
+                  TextView t1 = new TextView(this); t1.setText("PRO BROWSER"); t1.setTextColor(Color.WHITE); t1.setTextSize(26); t1.setTypeface(null, Typeface.BOLD);
+                  TextView t2 = new TextView(this); t2.setText("Cinema & Anime TV Edition  •  Inbuilt Video Player"); t2.setTextColor(Color.parseColor("#94A3B8")); t2.setTextSize(12);
+                  ttl.addView(t1); ttl.addView(t2);
+                  hdr.addView(ttl, new LinearLayout.LayoutParams(0, -2, 1f));
+                  Button btnVid = mkBtn("▶ Video URL", false); btnVid.setOnClickListener(v -> showVideoDialog());
+                  Button btnAdd = mkBtn("+ Add Site", false); btnAdd.setOnClickListener(v -> showAddDialog("", ""));
+                  btnTheme = mkBtn("Theme: Crimson", true); btnTheme.setOnClickListener(v -> { int nx = (prefs.getTheme() + 1) % 3; prefs.setTheme(nx); applyTheme(nx); });
+                  LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, dp(40)); bp.setMargins(dp(8), 0, 0, 0);
+                  hdr.addView(btnVid, bp); hdr.addView(btnAdd, bp); hdr.addView(btnTheme, bp);
+                  homeBox.addView(hdr, new LinearLayout.LayoutParams(-1, -2));
+                  LinearLayout sr = new LinearLayout(this); sr.setGravity(Gravity.CENTER_VERTICAL);
+                  LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(-1, dp(48)); srp.topMargin = dp(14);
+                  etHome = new EditText(this); etHome.setHint("Search Google or type any website URL..."); etHome.setTextColor(Color.WHITE);
+                  etHome.setHintTextColor(Color.parseColor("#94A3B8")); etHome.setSingleLine(true); etHome.setImeOptions(EditorInfo.IME_ACTION_GO);
+                  etHome.setPadding(dp(16), 0, dp(16), 0); etHome.setBackground(selInput());
+                  etHome.setOnEditorActionListener((v, id, e) -> { if (id == EditorInfo.IME_ACTION_GO || id == EditorInfo.IME_ACTION_DONE || (e != null && e.getKeyCode() == KeyEvent.KEYCODE_ENTER)) { navInput(etHome.getText().toString()); return true; } return false; });
+                  sr.addView(etHome, new LinearLayout.LayoutParams(0, -1, 1f));
+                  btnHomeGo = mkBtn("OPEN", true); btnHomeGo.setTypeface(null, Typeface.BOLD);
+                  btnHomeGo.setOnClickListener(v -> navInput(etHome.getText().toString()));
+                  LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(96), -1); gp.leftMargin = dp(10);
+                  sr.addView(btnHomeGo, gp);
+                  homeBox.addView(sr, srp);
+                  TextView lbl = new TextView(this); lbl.setText("CINEMA, ANIME & FAVORITE HUBS  (Long-press OK on custom site to delete)");
+                  lbl.setTextColor(Color.parseColor("#94A3B8")); lbl.setTextSize(11); lbl.setTypeface(null, Typeface.BOLD);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.topMargin = dp(14); lp.bottomMargin = dp(4);
+                  homeBox.addView(lbl, lp);
+                  ScrollView sc = new ScrollView(this);
+                  siteGrid = new GridLayout(this); siteGrid.setColumnCount(4);
+                  sc.addView(siteGrid, new FrameLayout.LayoutParams(-1, -2));
+                  homeBox.addView(sc, new LinearLayout.LayoutParams(-1, 0, 1f));
+                  TextView ft = new TextView(this); ft.setText("Remote: Arrows = Move Cursor | OK = Click | MENU = Quick Menu | BACK = Back");
+                  ft.setGravity(Gravity.CENTER); ft.setTextColor(Color.parseColor("#94A3B8")); ft.setTextSize(11);
+                  homeBox.addView(ft, new LinearLayout.LayoutParams(-1, -2));
+                  root.addView(homeBox, new FrameLayout.LayoutParams(-1, -1));
+              }
+              @SuppressLint("SetJavaScriptEnabled")
+              private void buildBrowser() {
+                  browserBox = new LinearLayout(this); browserBox.setOrientation(LinearLayout.VERTICAL); browserBox.setVisibility(View.GONE);
+                  topBar = new LinearLayout(this); topBar.setOrientation(LinearLayout.HORIZONTAL); topBar.setGravity(Gravity.CENTER_VERTICAL);
+                  topBar.setBackgroundColor(Color.parseColor("#EE101420")); topBar.setPadding(dp(8), dp(6), dp(8), dp(6));
+                  Button bBack = mkBtn("◀", false); bBack.setOnClickListener(v -> { if (wv.canGoBack()) wv.goBack(); else showHome(); });
+                  Button bFwd = mkBtn("▶", false); bFwd.setOnClickListener(v -> { if (wv.canGoForward()) wv.goForward(); });
+                  Button bRel = mkBtn("↻", false); bRel.setOnClickListener(v -> wv.reload());
+                  Button bHome = mkBtn("⌂", false); bHome.setOnClickListener(v -> showHome());
+                  LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(42), dp(36)); sp.rightMargin = dp(5);
+                  topBar.addView(bBack, sp); topBar.addView(bFwd, sp); topBar.addView(bRel, sp); topBar.addView(bHome, sp);
+                  etUrl = new EditText(this); etUrl.setHint("URL or search..."); etUrl.setTextColor(Color.WHITE);
+                  etUrl.setHintTextColor(Color.parseColor("#94A3B8")); etUrl.setTextSize(13); etUrl.setSingleLine(true);
+                  etUrl.setImeOptions(EditorInfo.IME_ACTION_GO); etUrl.setPadding(dp(12), 0, dp(12), 0); etUrl.setBackground(selInput());
+                  etUrl.setOnEditorActionListener((v, id, e) -> { if (id == EditorInfo.IME_ACTION_GO || id == EditorInfo.IME_ACTION_DONE || (e != null && e.getKeyCode() == KeyEvent.KEYCODE_ENTER)) { navInput(etUrl.getText().toString()); wv.requestFocus(); return true; } return false; });
+                  topBar.addView(etUrl, new LinearLayout.LayoutParams(0, dp(36), 1f));
+                  btnPlayDet = mkBtn("▶ Pro Player", true); btnPlayDet.setVisibility(View.GONE);
+                  btnPlayDet.setOnClickListener(v -> { if (detectedUrl != null) openPlayer(detectedUrl, wv.getTitle()); });
+                  btnCursor = mkBtn("Cursor: ON", false);
+                  btnCursor.setOnClickListener(v -> { boolean n = !cursor.isCursorEnabled(); cursor.setCursorEnabled(n); btnCursor.setText(n ? "Cursor: ON" : "Cursor: OFF"); if (n) wv.requestFocus(); });
+                  Button bMenu = mkBtn("☰ Menu", false); bMenu.setOnClickListener(v -> openMenu());
+                  LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-2, dp(36)); rp.leftMargin = dp(6);
+                  topBar.addView(btnPlayDet, rp); topBar.addView(btnCursor, rp); topBar.addView(bMenu, rp);
+                  browserBox.addView(topBar, new LinearLayout.LayoutParams(-1, dp(50)));
+                  pBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); pBar.setMax(100); pBar.setVisibility(View.GONE);
+                  browserBox.addView(pBar, new LinearLayout.LayoutParams(-1, dp(3)));
+                  FrameLayout webArea = new FrameLayout(this);
+                  wv = new WebView(this);
+                  WebSettings s = wv.getSettings();
+                  s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setDatabaseEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false); s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true);
+                  s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false); s.setSupportMultipleWindows(true);
+                  s.setJavaScriptCanOpenWindowsAutomatically(false); s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                  CookieManager.getInstance().setAcceptCookie(true); CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+                  applyUa(prefs.getUaMode());
+                  cursor = new CursorOverlayView(this); cursor.setTarget(wv);
+                  cursor.setEdgeListener(() -> { barHidden = false; topBar.setVisibility(View.VISIBLE); etUrl.requestFocus(); });
+                  wv.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl(); if (u == null) return false; String s = u.toString();
+                          if (!s.startsWith("http://") && !s.startsWith("https://")) return true;
+                          if (prefs.isPopupGuard() && isAd(u.getHost())) return true;
+                          if (isVideo(s)) { openPlayer(s, v.getTitle()); return true; }
+                          return false;
+                      }
+                      @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl(); if (u != null && isVideo(u.toString())) { String vs = u.toString(); runOnUiThread(() -> { detectedUrl = vs; btnPlayDet.setVisibility(View.VISIBLE); }); }
+                          return super.shouldInterceptRequest(v, r);
+                      }
+                      @Override public void onPageStarted(WebView v, String u, Bitmap ic) { pBar.setVisibility(View.VISIBLE); etUrl.setText(u); detectedUrl = null; btnPlayDet.setVisibility(View.GONE); }
+                      @Override public void onPageFinished(WebView v, String u) { pBar.setVisibility(View.GONE); etUrl.setText(u); CookieManager.getInstance().flush(); }
+                  });
+                  wv.setWebChromeClient(new WebChromeClient() {
+                      @Override public void onProgressChanged(WebView v, int p) { pBar.setProgress(p); if (p >= 100) pBar.setVisibility(View.GONE); }
+                      @Override public boolean onCreateWindow(WebView v, boolean d, boolean ug, Message m) {
+                          if (prefs.isPopupGuard() && !ug) return false;
+                          WebView.HitTestResult hit = v.getHitTestResult();
+                          if (hit != null && hit.getExtra() != null && hit.getExtra().startsWith("http")) v.loadUrl(hit.getExtra());
+                          return false;
+                      }
+                      @Override public void onShowCustomView(View v, CustomViewCallback cb) {
+                          if (customView != null) { cb.onCustomViewHidden(); return; }
+                          customView = v; customCb = cb; fullBox.removeAllViews(); fullBox.addView(v, new FrameLayout.LayoutParams(-1, -1));
+                          fullBox.setVisibility(View.VISIBLE); browserBox.setVisibility(View.GONE);
+                      }
+                      @Override public void onHideCustomView() { exitFull(); }
+                  });
+                  webArea.addView(wv, new FrameLayout.LayoutParams(-1, -1));
+                  webArea.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
+                  browserBox.addView(webArea, new LinearLayout.LayoutParams(-1, 0, 1f));
+                  root.addView(browserBox, new FrameLayout.LayoutParams(-1, -1));
+              }
+              private void buildMenu() {
+                  menuOverlay = new FrameLayout(this); menuOverlay.setBackgroundColor(Color.parseColor("#AA000000"));
+                  menuOverlay.setVisibility(View.GONE); menuOverlay.setClickable(true);
+                  menuPanel = new LinearLayout(this); menuPanel.setOrientation(LinearLayout.VERTICAL); menuPanel.setPadding(dp(20), dp(18), dp(20), dp(18));
+                  TextView mt = new TextView(this); mt.setText("PRO BROWSER QUICK MENU"); mt.setTextColor(Color.WHITE); mt.setTextSize(16); mt.setTypeface(null, Typeface.BOLD);
+                  menuPanel.addView(mt);
+                  btnBm = mkBtn("★ Bookmark Current Website", false);
+                  btnBm.setOnClickListener(v -> { closeMenu(); showAddDialog(wv.getTitle() == null ? "" : wv.getTitle(), wv.getUrl() == null ? "" : wv.getUrl()); });
+                  btnUa = mkBtn("Mode: Desktop", false);
+                  btnUa.setOnClickListener(v -> { int m = (prefs.getUaMode() + 1) % 3; prefs.setUaMode(m); applyUa(m); wv.reload(); });
+                  btnPop = mkBtn("Popup Guard: ON", false);
+                  btnPop.setOnClickListener(v -> { prefs.setPopupGuard(!prefs.isPopupGuard()); updMenu(); });
+                  Button bBar = mkBtn("Toggle Fullscreen Toolbar", false);
+                  bBar.setOnClickListener(v -> { barHidden = !barHidden; topBar.setVisibility(barHidden ? View.GONE : View.VISIBLE); closeMenu(); });
+                  Button bVid = mkBtn("▶ Open Direct Video URL", false);
+                  bVid.setOnClickListener(v -> { closeMenu(); showVideoDialog(); });
+                  Button bCl = mkBtn("Close Menu", true); bCl.setOnClickListener(v -> closeMenu());
+                  LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(-1, dp(42)); mp.topMargin = dp(8);
+                  menuPanel.addView(btnBm, mp); menuPanel.addView(btnUa, mp); menuPanel.addView(btnPop, mp);
+                  menuPanel.addView(bBar, mp); menuPanel.addView(bVid, mp); menuPanel.addView(bCl, mp);
+                  menuOverlay.addView(menuPanel, new FrameLayout.LayoutParams(dp(360), -2, Gravity.CENTER));
+                  root.addView(menuOverlay, new FrameLayout.LayoutParams(-1, -1));
+              }
+              private void applyTheme(int idx) {
+                  int c1, c2; String name;
+                  if (idx == 0) { c1 = Color.parseColor("#1E0912"); c2 = Color.parseColor("#080A10"); accent = Color.parseColor("#E50914"); name = "Crimson"; }
+                  else if (idx == 1) { c1 = Color.parseColor("#241309"); c2 = Color.parseColor("#080A10"); accent = Color.parseColor("#FF6B00"); name = "Anime"; }
+                  else { c1 = Color.parseColor("#1A0E2E"); c2 = Color.parseColor("#070A12"); accent = Color.parseColor("#9D4EDD"); name = "Cyber"; }
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1, Color.parseColor("#0E111B"), c2}));
+                  cursor.setAccent(accent);
+                  btnTheme.setText("Theme: " + name); btnTheme.setBackground(selBtn(true));
+                  btnHomeGo.setBackground(selBtn(true)); btnPlayDet.setBackground(selBtn(true));
+                  pBar.setProgressTintList(ColorStateList.valueOf(accent));
+                  etHome.setBackground(selInput()); etUrl.setBackground(selInput());
+                  GradientDrawable mb = new GradientDrawable(); mb.setCornerRadius(dp(18)); mb.setColor(Color.parseColor("#F5141929")); mb.setStroke(dp(2), accent);
+                  menuPanel.setBackground(mb);
+                  rebuildGrid();
+              }
+              private void rebuildGrid() {
+                  siteGrid.removeAllViews();
+                  for (SiteItem it : prefs.getAllSites()) {
+                      LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setGravity(Gravity.CENTER);
+                      card.setClickable(true); card.setFocusable(true); card.setBackground(selCard()); card.setPadding(dp(10), dp(10), dp(10), dp(10));
+                      TextView badge = new TextView(this); badge.setText(it.badge); badge.setTextColor(Color.WHITE); badge.setTextSize(16);
+                      badge.setTypeface(null, Typeface.BOLD); badge.setGravity(Gravity.CENTER);
+                      GradientDrawable circ = new GradientDrawable(); circ.setShape(GradientDrawable.OVAL); circ.setColor(it.badgeColor);
+                      badge.setBackground(circ);
+                      card.addView(badge, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                      TextView nm = new TextView(this); nm.setText(it.name); nm.setTextColor(Color.WHITE); nm.setTextSize(14);
+                      nm.setTypeface(null, Typeface.BOLD); nm.setSingleLine(true);
+                      LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-2, -2); np.topMargin = dp(8);
+                      card.addView(nm, np);
+                      TextView tg = new TextView(this); tg.setText(it.tag); tg.setTextColor(Color.parseColor("#94A3B8")); tg.setTextSize(11); tg.setSingleLine(true);
+                      card.addView(tg);
+                      card.setOnFocusChangeListener((v, hf) -> { v.animate().scaleX(hf ? 1.06f : 1f).scaleY(hf ? 1.06f : 1f).setDuration(130).start(); v.setElevation(hf ? 12f : 2f); });
+                      card.setOnClickListener(v -> openUrl(it.url));
+                      card.setOnLongClickListener(v -> {
+                          if (!it.isCustom) { Toast.makeText(this, "Default site cannot be deleted", Toast.LENGTH_SHORT).show(); return true; }
+                          new AlertDialog.Builder(this, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert).setTitle("Remove Bookmark").setMessage("Remove " + it.name + "?")
+                              .setPositiveButton("Remove", (d, w) -> { prefs.removeSite(it.url); rebuildGrid(); }).setNegativeButton("Cancel", null).show();
+                          return true;
+                      });
+                      GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
+                      glp.width = 0; glp.height = dp(112); glp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f); glp.setMargins(dp(7), dp(7), dp(7), dp(7));
+                      siteGrid.addView(card, glp);
+                  }
+              }
+              private void applyUa(int m) {
+                  wv.getSettings().setUserAgentString(m == 0 ? UA_DESK : (m == 1 ? UA_TV : UA_MOB));
+                  updMenu();
+              }
+              private void updMenu() {
+                  int m = prefs.getUaMode();
+                  if (btnUa != null) btnUa.setText("Mode: " + (m == 0 ? "Desktop (Full Sites)" : (m == 1 ? "Android TV" : "Mobile")));
+                  if (btnPop != null) btnPop.setText("Popup Guard: " + (prefs.isPopupGuard() ? "ON" : "OFF"));
+              }
+              private void navInput(String raw) {
+                  if (raw == null) return; String in = raw.trim(); if (in.isEmpty()) return;
+                  String u;
+                  if (in.startsWith("http://") || in.startsWith("https://")) u = in;
+                  else if (!in.contains(" ") && in.contains(".")) u = "https://" + in;
+                  else { try { u = "https://www.google.com/search?q=" + URLEncoder.encode(in, "UTF-8"); } catch (Exception e) { u = "https://www.google.com/search?q=" + in; } }
+                  if (isVideo(u)) openPlayer(u, "Direct Stream"); else openUrl(u);
+              }
+              private void openUrl(String u) {
+                  homeBox.setVisibility(View.GONE); browserBox.setVisibility(View.VISIBLE);
+                  barHidden = false; topBar.setVisibility(View.VISIBLE); etUrl.setText(u); wv.loadUrl(u); wv.requestFocus();
+              }
+              private void showHome() {
+                  exitFull(); closeMenu(); cursor.stopAll(); browserBox.setVisibility(View.GONE); homeBox.setVisibility(View.VISIBLE); rebuildGrid();
+              }
+              private void openMenu() { cursor.stopAll(); updMenu(); menuOverlay.setVisibility(View.VISIBLE); btnBm.requestFocus(); }
+              private void closeMenu() { menuOverlay.setVisibility(View.GONE); if (browserBox.getVisibility() == View.VISIBLE) wv.requestFocus(); }
+              private boolean isVideo(String u) {
+                  if (TextUtils.isEmpty(u)) return false; String l = u.toLowerCase(Locale.US); int q = l.indexOf('?');
+                  String c = q > 0 ? l.substring(0, q) : l;
+                  return c.endsWith(".m3u8") || c.endsWith(".mp4") || c.endsWith(".mkv") || c.endsWith(".mpd") || c.endsWith(".webm") || c.endsWith(".ts");
+              }
+              private boolean isAd(String h) {
+                  if (TextUtils.isEmpty(h)) return false; String l = h.toLowerCase(Locale.US);
+                  for (String a : ADS) if (l.equals(a) || l.endsWith("." + a)) return true;
+                  return false;
+              }
+              private void openPlayer(String u, String t) {
+                  cursor.stopAll(); Intent i = new Intent(this, VideoPlayerActivity.class);
+                  i.putExtra(VideoPlayerActivity.EXTRA_URL, u); i.putExtra(VideoPlayerActivity.EXTRA_TITLE, t);
+                  i.putExtra(VideoPlayerActivity.EXTRA_REF, wv.getUrl());
+                  i.putExtra(VideoPlayerActivity.EXTRA_UA, wv.getSettings().getUserAgentString());
+                  i.putExtra(VideoPlayerActivity.EXTRA_CK, CookieManager.getInstance().getCookie(u));
+                  startActivity(i);
+              }
+              private void showAddDialog(String dt, String du) {
+                  LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(14), dp(18), dp(8));
+                  EditText e1 = new EditText(this); e1.setHint("Site Name"); e1.setText(dt); e1.setTextColor(Color.WHITE); e1.setHintTextColor(Color.LTGRAY);
+                  EditText e2 = new EditText(this); e2.setHint("https://..."); e2.setText(du); e2.setTextColor(Color.WHITE); e2.setHintTextColor(Color.LTGRAY);
+                  box.addView(e1); box.addView(e2);
+                  new AlertDialog.Builder(this, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert).setTitle("Add Website Bookmark").setView(box)
+                      .setPositiveButton("Save", (d, w) -> {
+                          String n = e1.getText().toString().trim(), u = e2.getText().toString().trim();
+                          if (n.isEmpty() || u.isEmpty()) return;
+                          if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+                          prefs.addSite(n, u); rebuildGrid(); Toast.makeText(this, "Saved!", Toast.LENGTH_SHORT).show();
+                      }).setNegativeButton("Cancel", null).show();
+              }
+              private void showVideoDialog() {
+                  EditText in = new EditText(this); in.setHint("https://.../video.m3u8 or .mp4"); in.setTextColor(Color.WHITE); in.setHintTextColor(Color.LTGRAY);
+                  if (detectedUrl != null) in.setText(detectedUrl);
+                  new AlertDialog.Builder(this, androidx.appcompat.R.style.Theme_AppCompat_Dialog_Alert).setTitle("Play Stream in Pro Video Player").setView(in)
+                      .setPositiveButton("Play", (d, w) -> { String u = in.getText().toString().trim(); if (!u.isEmpty()) { if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u; openPlayer(u, "Pro Stream"); } })
+                      .setNegativeButton("Cancel", null).show();
+              }
+              private void exitFull() {
+                  if (customView != null) { fullBox.removeView(customView); fullBox.setVisibility(View.GONE); customView = null; if (customCb != null) { customCb.onCustomViewHidden(); customCb = null; } browserBox.setVisibility(View.VISIBLE); }
+              }
+              private boolean inTopBar() {
+                  View f = getCurrentFocus();
+                  while (f != null) { if (f == topBar) return true; f = f.getParent() instanceof View ? (View) f.getParent() : null; }
+                  return false;
+              }
+              @Override public boolean dispatchKeyEvent(KeyEvent e) {
+                  int k = e.getKeyCode();
+                  if (k == KeyEvent.KEYCODE_MENU && e.getAction() == KeyEvent.ACTION_DOWN && browserBox.getVisibility() == View.VISIBLE) {
+                      if (menuOverlay.getVisibility() == View.VISIBLE) closeMenu(); else openMenu(); return true;
+                  }
+                  if (browserBox.getVisibility() == View.VISIBLE && inTopBar() && k == KeyEvent.KEYCODE_DPAD_DOWN && e.getAction() == KeyEvent.ACTION_DOWN) { wv.requestFocus(); return true; }
+                  if (browserBox.getVisibility() == View.VISIBLE && menuOverlay.getVisibility() != View.VISIBLE && fullBox.getVisibility() != View.VISIBLE && cursor.isCursorEnabled() && !inTopBar()) {
+                      if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                          if (k == KeyEvent.KEYCODE_DPAD_UP) { cursor.startMove(0, -1); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_DOWN) { cursor.startMove(0, 1); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_LEFT) { cursor.startMove(-1, 0); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_RIGHT) { cursor.startMove(1, 0); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) { cursor.click(); return true; }
+                      } else if (e.getAction() == KeyEvent.ACTION_UP) {
+                          if (k == KeyEvent.KEYCODE_DPAD_UP) { cursor.stopMove(0, -1); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_DOWN) { cursor.stopMove(0, 1); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_LEFT) { cursor.stopMove(-1, 0); return true; }
+                          if (k == KeyEvent.KEYCODE_DPAD_RIGHT) { cursor.stopMove(1, 0); return true; }
+                      }
+                  }
+                  return super.dispatchKeyEvent(e);
+              }
+              @Override public void onBackPressed() {
+                  if (customView != null) { exitFull(); return; }
+                  if (menuOverlay.getVisibility() == View.VISIBLE) { closeMenu(); return; }
+                  if (browserBox.getVisibility() == View.VISIBLE) {
+                      if (inTopBar()) { wv.requestFocus(); return; }
+                      if (wv.canGoBack()) { wv.goBack(); return; }
+                      showHome(); return;
+                  }
+                  long n = System.currentTimeMillis();
+                  if (n - lastBack < 2000) super.onBackPressed();
+                  else { lastBack = n; Toast.makeText(this, "Press BACK again to exit", Toast.LENGTH_SHORT).show(); }
+              }
+              @Override protected void onPause() { super.onPause(); cursor.stopAll(); wv.onPause(); }
+              @Override protected void onResume() { super.onResume(); wv.onResume(); }
+              @Override protected void onDestroy() { super.onDestroy(); wv.destroy(); }
+          }
+          """)
+          PYEOF
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/ProBrowser-TV.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProBrowser-TV-APK
+          path: app/build/outputs/apk/debug/ProBrowser-TV.apk
